@@ -485,7 +485,7 @@ header h1 img.hw{width:auto!important;height:30px!important;border-radius:0!impo
 </header>
 <div id="menu" class="hide"><div class="msheet">
   <button data-mgo="home">Home</button><button data-mgo="coach">Hit Picks</button><button data-mgo="board">All picks</button><button data-mgo="mine">My lineup</button>
-  <button data-mgo="track">Track record</button><button data-mgo="lines">Update PrizePicks lines</button><button data-mgo="safe">Play it safe</button><button data-mgo="help">Having trouble? Run a check</button></div></div>
+  <button data-mgo="track">Track record</button><button data-mgo="lines">Update PrizePicks lines</button><button data-mgo="safe">Play it safe</button><button data-mgo="help">Having trouble? Run a check</button><button data-mgo="odds" id="mOdds" class="hide">📊 Pull sportsbook lines (NBA, once)</button></div></div>
 <main>
   <section id="homeView"></section>
   <section id="lockView" class="hide"></section>
@@ -823,7 +823,7 @@ function goTab(t){
   window.scrollTo(0, 0);
 }
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => goTab(b.dataset.tab));
-$("#menuBtn").onclick = () => $("#menu").classList.toggle("hide");
+$("#menuBtn").onclick = () => { $("#mOdds").classList.toggle("hide", !isDev()); $("#menu").classList.toggle("hide"); };
 $("#menu").onclick = e => { if (e.target.id === "menu") $("#menu").classList.add("hide"); };
 document.querySelectorAll("[data-mgo]").forEach(b => b.onclick = () => {
   $("#menu").classList.add("hide"); const g = b.dataset.mgo;
@@ -833,9 +833,37 @@ document.querySelectorAll("[data-mgo]").forEach(b => b.onclick = () => {
     $("#mClose").onclick = closePick; $("#modal").classList.remove("hide");
   }
   else if (g === "lines") { if (TAB === "home" || TAB === "mine") goTab("board"); $("#pastePanel").classList.remove("hide"); $("#pastePanel").scrollIntoView({behavior: "smooth"}); }
+  else if (g === "odds") oddsPullModal();
   else if (g === "help") { $("#helpPanel").classList.remove("hide"); $("#helpPanel").scrollIntoView({behavior: "smooth"}); dataCheck(); }
   else goTab(g);
 });
+// ONE-TIME SPORTSBOOK PULL (developer account): paste an Odds API key, the server uses it for one pull of tonight's
+// NBA player props (8 stat types per game, ~8 credits a game), shares the lines with everyone for the day, and keeps
+// a copy for grading later. The key is sent once and never saved, on this device or the server.
+function oddsPullModal(){
+  const games = new Set((DATA.nba?.picks || []).filter(p => !p.live && p.start && Date.parse(p.start) > Date.now() - 600e3).map(gameOf)).size;
+  $("#modal").innerHTML = `<div class="mbox" role="dialog" aria-modal="true"><button class="mclose" id="mClose" aria-label="Close">✕</button>
+    <h3 style="margin:0 0 6px">Pull sportsbook lines (NBA)</h3>
+    <p class="body">One pull of tonight's NBA player props from US sportsbooks: Points, Rebounds, Assists, 3-PT Made and all four combos. They're blended into the ratings and saved so the picks can be graded against the books later.</p>
+    <p class="note">Cost: about 8 credits per game${games ? ` · ${games} upcoming game${games === 1 ? "" : "s"} on the board ≈ ${8 * games} credits` : ""}. Games already started are skipped. Your key is used for this one pull and isn't saved anywhere.</p>
+    <input type="password" id="oddsKeyOnce" placeholder="paste your Odds API key" autocomplete="off" style="width:100%;margin:6px 0">
+    <button class="bigbtn" id="oddsGo">Pull lines now</button><p class="note" id="oddsMsg"></p></div>`;
+  $("#mClose").onclick = closePick; $("#modal").classList.remove("hide");
+  $("#oddsGo").onclick = async () => {
+    const key = $("#oddsKeyOnce").value.trim(); if (!key) return;
+    const b = $("#oddsGo"); b.disabled = true; $("#oddsMsg").textContent = "Pulling lines from the sportsbooks (up to a minute)…";
+    try {
+      const r = await fetch("/odds/nba", {method: "POST", headers: {"content-type": "application/json"}, credentials: "same-origin", body: JSON.stringify({key})});
+      $("#oddsKeyOnce").value = "";
+      const js = await r.json().catch(() => ({}));
+      if (!r.ok) { $("#oddsMsg").textContent = "Didn't work: " + (js.message || r.status); b.disabled = false; return; }
+      if (!js.lines || !js.lines.length) { $("#oddsMsg").textContent = "No player lines came back" + (js.note ? ": " + js.note : "") + (js.remaining != null ? ` · ${js.remaining} credits left` : ""); b.disabled = false; return; }
+      $("#oddsMsg").innerHTML = `Got <b>${js.lines.length}</b> book lines from ${js.games} game${js.games === 1 ? "" : "s"}${js.remaining != null ? ` · <b>${js.remaining}</b> credits left` : ""}. Re-rating the NBA board with them now…`;
+      setTimeout(() => { closePick(); if (TAB === "home" || TAB === "mine") goTab("board"); if (SPORT !== "nba") document.querySelector('[data-sport="nba"]')?.click();
+        setTimeout(() => { if (!busy) $("#runBtn").click(); }, 600); }, 1800);
+    } catch (e) { $("#oddsMsg").textContent = "Didn't work: " + (e.message || e); b.disabled = false; }
+  };
+}
 function provenHTML(){
   const c = CAL[SPORT], sp = SPORTS[SPORT], items = [];
   if (c && c.games) {

@@ -327,18 +327,34 @@ async function payWebhook(req, env) {
 // when props are up), cached in KV and shared by every member, and a hard stop while fewer than ODDS_FLOOR credits remain.
 const ODDS_SPORT = { nba: "basketball_nba" };
 const ODDS_MARKETS = { player_points: "Points", player_rebounds: "Rebounds", player_assists: "Assists", player_points_rebounds_assists: "Pts+Rebs+Asts" };
+// the one-time manual pull asks for every combo PrizePicks also posts (8 credits per game instead of 4)
+const ODDS_MARKETS_FULL = { ...ODDS_MARKETS, player_points_rebounds: "Pts+Rebs", player_points_assists: "Pts+Asts", player_rebounds_assists: "Rebs+Asts", player_threes: "3-PT Made" };
 const ODDS_FLOOR = 40;
 async function oddsRoute(req, env, ctx, sport) {
   const et = new Date(Date.now() - 5 * 3600e3), day = et.toISOString().slice(0, 10), k = "odds/" + sport;
   const cur = await kvGet(env, k), o = cur ? JSON.parse(cur.text) : null, meta = JSON.parse(((await kvGet(env, "odds/meta")) || {}).text || "{}");
   const out = (x, note) => json({ ...(x && x.day === day ? x : { day, lines: [] }), remaining: meta.remaining ?? null, note: note || (x && x.day === day ? "" : "no sportsbook lines yet today") }, 200);
-  if (o && o.day === day) return out(o);
+  // ONE-TIME MANUAL PULL (developer account only): the key comes in the request body, is used for this pull and is
+  // never stored or logged. Results are shared like the automatic feed and archived for later testing.
+  let manualKey = null;
+  if (req.method === "POST") {
+    const s = await session(req, env); if (!s || s.r !== "dev") return json({ message: "developer account only" }, 403);
+    let b; try { b = await readJSON(req, 2000); } catch (e) { return json({ message: "bad" }, 400); }
+    manualKey = typeof b.key === "string" && /^[A-Za-z0-9]{16,64}$/.test(b.key.trim()) ? b.key.trim() : null;
+    if (!manualKey) return json({ message: "that doesn't look like an Odds API key" }, 400);
+    if (!ODDS_SPORT[sport]) return json({ message: "sportsbook props not set up for this sport" }, 400);
+  }
+  if (o && o.day === day && !manualKey) return out(o);
+  if (manualKey) return pullOdds(env, ctx, sport, manualKey, ODDS_MARKETS_FULL, meta, day, k, out);
   if (!env.ODDS_API_KEY || !ODDS_SPORT[sport]) return out(null, env.ODDS_API_KEY ? "sportsbook props not set up for this sport" : "no sportsbook key set");
   if (et.getUTCHours() < 12) return out(null, "sportsbook props are fetched after 12pm ET");
   if (meta.remaining != null && meta.remaining < ODDS_FLOOR) return out(null, `sportsbook credits nearly used up (${meta.remaining} left): paused until they reset`);
   if (meta.lock && Date.now() - meta.lock < 180e3) return out(null, "fetching sportsbook lines…");
+  return pullOdds(env, ctx, sport, env.ODDS_API_KEY, ODDS_MARKETS, meta, day, k, out);
+}
+async function pullOdds(env, ctx, sport, rawKey, MK, meta, day, k, out) {
   meta.lock = Date.now(); await kvPut(env, ctx, "odds/meta", JSON.stringify(meta), 40 * DAY);
-  const base = `https://api.the-odds-api.com/v4/sports/${ODDS_SPORT[sport]}`, key = encodeURIComponent(env.ODDS_API_KEY);
+  const base = `https://api.the-odds-api.com/v4/sports/${ODDS_SPORT[sport]}`, key = encodeURIComponent(rawKey);
   const agg = {}; let games = 0, remaining = meta.remaining ?? null, err = "";
   try {
     const er = await fetch(`${base}/events?apiKey=${key}`);   // free
@@ -346,12 +362,12 @@ async function oddsRoute(req, env, ctx, sport) {
     const now = Date.now(), evs = (await er.json()).filter(e => { const t = Date.parse(e.commence_time); return t > now - 10 * 60e3 && t < now + 20 * 3600e3; }).slice(0, 15);
     for (const ev of evs) {
       if (remaining != null && remaining < ODDS_FLOOR) break;
-      const r = await fetch(`${base}/events/${ev.id}/odds?apiKey=${key}&regions=us&oddsFormat=decimal&markets=${Object.keys(ODDS_MARKETS).join(",")}`);
+      const r = await fetch(`${base}/events/${ev.id}/odds?apiKey=${key}&regions=us&oddsFormat=decimal&markets=${Object.keys(MK).join(",")}`);
       const left = r.headers.get("x-requests-remaining"); if (left != null) remaining = +left;
       if (!r.ok) { err = "odds " + r.status; continue; }
       games++;
       for (const bk of (await r.json()).bookmakers || []) for (const m of bk.markets || []) {
-        const stat = ODDS_MARKETS[m.key]; if (!stat) continue;
+        const stat = MK[m.key]; if (!stat) continue;
         const sides = {};
         for (const x of m.outcomes || []) if ((x.name === "Over" || x.name === "Under") && x.point != null && x.price > 1) (sides[x.description + "|" + x.point] ||= {})[x.name] = 1 / x.price;
         for (const [dk, q] of Object.entries(sides)) if (q.Over && q.Under) {   // remove the bookmaker's cut
@@ -363,7 +379,8 @@ async function oddsRoute(req, env, ctx, sport) {
   const lines = Object.values(agg).map(a => ({ d: a.d, s: a.s, pt: a.pt, o: +(a.o / a.n).toFixed(3), n: a.n }));
   meta.remaining = remaining; meta.lock = 0; meta.last = Date.now(); await kvPut(env, ctx, "odds/meta", JSON.stringify(meta), 40 * DAY);
   const res = { day, t: Date.now(), games, lines };
-  if (lines.length) await kvPut(env, ctx, k, JSON.stringify(res), 2 * DAY);
+  if (lines.length) { await kvPut(env, ctx, k, JSON.stringify(res), 2 * DAY);
+    if (env.KV) ctx.waitUntil(env.KV.put("oddsarc/" + sport + "/" + day, JSON.stringify(res), { expirationTtl: 120 * DAY }).catch(() => {})); }   // kept for grading later
   return out(res, lines.length ? "" : "sportsbooks returned no player lines" + (err ? " (" + err + ")" : ""));
 }
 // ---------- PICK OF THE DAY (shown to everyone on the homepage, signed in or not)

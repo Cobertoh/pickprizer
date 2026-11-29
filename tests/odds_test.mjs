@@ -21,3 +21,12 @@ r=await call('/odds/nba');console.log('second request same day -> cached, paid c
 store.delete('odds/nba');const m=JSON.parse(store.get('odds/meta').v);m.remaining=30;store.set('odds/meta',{v:JSON.stringify(m)});
 r=await call('/odds/nba');console.log('credits at 30:',r.j.note,'| paid calls',calls);
 console.log('stored keys:',[...store.keys()].join(', '));console.log('key ever in a response?',JSON.stringify([...store.values()]).includes('secret-test'));
+// ---- one-time manual pull: developer only, key in body, never stored
+store.delete('odds/nba');const m2=JSON.parse(store.get('odds/meta').v);m2.remaining=300;store.set('odds/meta',{v:JSON.stringify(m2)});
+let seenKey=null;const of=globalThis.fetch;globalThis.fetch=async(u)=>{const mk=String(u).match(/apiKey=([^&]+)/);if(mk)seenKey=mk[1];if(String(u).includes('/odds?'))console.log('  markets asked:',String(u).match(/markets=([^&]+)/)[1].split(',').length);return of(u)};
+r=await call('/odds/nba',{method:'POST',body:JSON.stringify({key:'ManualKey1234567890abcd'})});console.log('member (not dev) POST:',r.s,r.j&&r.j.message);
+const u2=JSON.parse(store.get('user/oddsfan').v);u2.role='dev';store.set('user/oddsfan',{v:JSON.stringify(u2)});await call('/auth/me');
+r=await call('/odds/nba',{method:'POST',body:JSON.stringify({key:'nope'})});console.log('dev bad key:',r.s,r.j.message);
+r=await call('/odds/nba',{method:'POST',body:JSON.stringify({key:'ManualKey1234567890abcd'})});console.log('dev POST:',r.s,'lines',r.j.lines.length,'remaining',r.j.remaining,'used key',seenKey==='ManualKey1234567890abcd');
+console.log('manual key stored anywhere?',JSON.stringify([...store.entries()]).includes('ManualKey1234567890abcd'));
+r=await call('/odds/nba');console.log('GET after manual pull (shared):',r.j.lines.length);
