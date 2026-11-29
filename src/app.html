@@ -262,6 +262,7 @@ select,input[type=text],input[type=number],textarea{background:rgba(26,16,21,.55
 .call.bet{background:#16a34a;color:#fff}.call.lean{background:rgba(250,204,21,.2);color:#fde68a}.call.pass{background:rgba(248,113,113,.18);color:#fca5a5}.call.na{background:#3a2a31;color:#ded2d7}
 .callrow{font-size:13px;color:#ded2d7;margin:4px 0 2px;line-height:1.35}
 .callbox{border-radius:14px;padding:12px;margin:6px 0 10px;border:1px solid var(--line)}.callbox.bet{border-color:rgba(34,197,94,.55);background:rgba(34,197,94,.08)}.callbox.lean{border-color:rgba(250,204,21,.45);background:rgba(250,204,21,.06)}.callbox.pass{border-color:rgba(248,113,113,.45);background:rgba(248,113,113,.06)}
+.hctake{border:1px solid var(--line);border-radius:14px;padding:12px;margin:6px 0 10px;background:rgba(255,255,255,.02)}.hctake .callh{display:flex;gap:8px;align-items:center}.scen{width:100%;border-collapse:collapse;font-size:13px;margin:4px 0}.scen td,.scen th{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left}
 .callh{display:flex;align-items:center;gap:6px;margin-bottom:6px}.callh .call{font-size:14px;padding:4px 10px}.callh b{font-size:20px}.callt{font-size:14.5px;line-height:1.4}
 .grd{display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:22px;padding:0 5px;border-radius:7px;font-weight:900;font-size:13px;margin-right:6px;vertical-align:1px;background:#3a2a31;color:#ded2d7}
 .grd.ap{background:linear-gradient(135deg,#fbbf24,#f59e0b);color:#1c1300;box-shadow:0 0 12px rgba(251,191,36,.45)}.grd.a{background:rgba(52,211,153,.2);color:#6ee7b7}.grd.b{background:rgba(249,168,199,.18);color:#fbc4d8}.grd.s{background:rgba(170,152,160,.18);color:#efe5e9}.gx{color:#fcd34d!important}.grd.c{background:rgba(250,204,21,.14);color:#fde68a}.grd.d{background:rgba(248,113,113,.16);color:#fca5a5}
@@ -1650,7 +1651,7 @@ function finalize(picks){
     const done = p.liveCur != null && p.liveCur > p.line;   // live and already past the line
     p.pMore = bm == null ? null : done ? 0.99 : clip(learnAdj(p.sport, bm + crowd + tr), 0.03, 0.9);   // never claim more than 90%: injuries, blowouts and foul trouble exist
     p.pLess = p.type !== "standard" || bl == null ? null : done ? 0.01 : clip(learnAdj(p.sport, bl - crowd), 0.03, 0.9);
-    if (!p.live && p.pMore != null && p.pMore < 0.99) { realityCheck(p); liftStrong(p, bm, bl, crowd, tr); swingyShrink(p); skewAdjust(p); segAdjust(p); anchorToMarket(p, stdOf[p.player + "|" + p.stat]);
+    if (!p.live && p.pMore != null && p.pMore < 0.99) { realityCheck(p); liftStrong(p, bm, bl, crowd, tr); swingyShrink(p); skewAdjust(p); hcSignals(p); segAdjust(p); anchorToMarket(p, stdOf[p.player + "|" + p.stat]);
       // history-only sports (no opportunity engine) ran ~3 points hot at 60-70% in testing: when the cautious
       // second opinion is lower, lean 40% toward it
       if (p.second === "long") { const lean = (v, o, h) => v == null || o == null || h == null || Math.min(o, h) >= v ? v : v - 0.4 * (v - Math.min(o, h));
@@ -2371,7 +2372,9 @@ function openPick(p, side){
     ${prob != null ? (() => { const k = callOf(p, side); return `<div class="callbox ${k.c}"><div class="callh"><span class="call ${k.c}">${k.lab}</span>${side === p.best ? gradeBadge(p) : ""}<b>${pct(prob)}</b><span class="note">hits about ${inTen(prob)}</span></div><div class="callt"><b>My call:</b> ${esc(k.txt)}</div></div>`; })() : ""}
     <div class="mver">${prob == null ? `<div><b style="font-size:20px">${pct(prob)}</b></div>` : ""}
       <div class="note">My read: ${cl(v && v.model)} · Community: ${cl(v && v.crowd)}${v && v.flags.length ? `<br>Flags: ${esc(v.flags.join(", "))}` : ""}</div></div>
+    ${prob != null ? takeHTML(p, side) : ""}
     ${evidenceHTML(p, side)}
+    ${scenHTML(p, side)}
     <div class="tabs mtabs"><button data-mtab="l10" class="on">Last 10</button>${p.sport === "mma" ? `<button data-mtab="vs">The matchup</button>` : `<button data-mtab="vs">vs ${esc(p.opp || "opponent")} (${Math.min(10, vs.length)})</button>`}</div>
     <div id="mChart"></div>
     ${r.why.length ? `<h4>Why it could hit</h4>${r.why.map(t => `<div class="why">${esc(t)}</div>`).join("")}` : ""}
@@ -2388,6 +2391,57 @@ function openPick(p, side){
   document.querySelectorAll("[data-mside]").forEach(b => b.onclick = () => openPick(p, b.dataset.mside));
   $("#mClose").onclick = closePick;
   $("#modal").classList.remove("hide");
+}
+// ---------- HANDICAPPER'S TAKE: thesis → challenge → verdict. It only cites things the app measured (validated
+// signals, the game simulation, sportsbooks, red flags); it never invents a reason and never overrides the numbers
+// with an opinion. Play/Lean/Pass comes from the edge over break-even (payout included, so demons aren't punished
+// for being bold and goblins aren't rewarded for being easy) minus what the challenge found.
+// scenario chances from the simulation, moved by the same amount the final chance differs from the raw simulation
+// (so the table always lines up with the number at the top)
+function scenAdj(p, side, x){ const sc = p.scen, prob = side === "More" ? p.pMore : p.pLess, sim = side === "More" ? sc.simOver : sc.simUnder;
+  if (x == null || prob == null || !sim) return x; const c = v => clip(v, 0.005, 0.995); return phi(phiInv(c(x)) + phiInv(c(prob)) - phiInv(c(sim))); }
+function hcTake(p, side){
+  const prob = side === "More" ? p.pMore : p.pLess; if (prob == null) return null;
+  const more = side === "More", be = breakeven(p), edge = prob - be, pro = [], con = [];
+  const sc = p.scen, shift = p.hc ? p.hc.shift[side] : 0, hasHot = (p.hc?.sigs || []).some(g => g.k === "mildHot");
+  for (const g of p.hc?.sigs || []) ((g.eff > 0) === more ? pro : con).push(g.t);
+  if (sc && sc.med != null) { const d = sc.med - p.line; if (Math.abs(d) >= 0.5) (d > 0 === more ? pro : con).push(`The game simulation's middle outcome is ${sc.med} (line ${p.line})`); }
+  const m = more ? p.mMore : p.mLess; if (m != null) (m >= 0.5 ? pro : con).push(`Sportsbooks put this side at ${pct(m)}`);
+  if (p.prof && p.prof.label === "steady") pro.push(`Steady producer: 8 in 10 games between ${p.prof.lo} and ${p.prof.hi}`);
+  if (p.prof && p.prof.label === "boom-or-bust") con.push("Boom-or-bust stat line: wide range of outcomes");
+  if (sc) { const bad = more ? sc.low : sc.high; if (bad) con.push(more ? `If the minutes dry up (blowout, fouls: ~${bad.min} min), More drops to about ${pct(scenAdj(p, side, bad.over))}` : `If he gets heavy minutes (close game: ~${bad.min} min), Less drops to about ${pct(scenAdj(p, side, bad.under))}`); }
+  if (more && p.pBlow != null && p.pBlow >= 0.25) con.push(`Blowout chance ${Math.round(p.pBlow * 100)}% (ESPN spread): starters sit late in those`);
+  for (const r of p.opp2?.risks || []) if (!(hasHot && /^Running hot/.test(r.t))) con.push(r.t);   // measured: mild form carries, so don't argue both ways
+  const red = p.best === side ? godBlock(p) : null;
+  if (red && red !== "not rated") con.unshift("Red flag: " + red);
+  let v = edge >= 0.06 ? "Play" : edge >= 0.03 ? "Lean" : "Pass";
+  if (red && red !== "not rated") v = "Pass"; else if (con.length > pro.length + 1) v = v === "Play" ? "Lean" : "Pass";
+  const thesis = `${side} ${p.line} ${p.stat} hits about ${pct(prob)}. With this pick's payout it needs ${pct(be)} to break even in a 6-pick Power, so the edge is ${edge >= 0 ? "+" : ""}${Math.round(edge * 100)} points.`;
+  const adj = Math.abs(shift) >= 0.005 ? `That already includes the tested signals below, which moved it ${shift > 0 ? "up" : "down"} about ${Math.max(1, Math.round(Math.abs(shift) * 100))} point${Math.round(Math.abs(shift) * 100) > 1 ? "s" : ""}.` : "";
+  const k = callOf(p, side), agree = (v === "Pass") === (k.c === "pass");
+  const rec = agree ? "" : v === "Pass" ? `The call above likes it, but the challenge found more against it than for it.` : `The call above passes; the handicapper sees a small edge, so treat it as a lean at most.`;
+  const fail = sc ? (more ? sc.low : sc.high) : null;
+  return {v, thesis, adj, rec, pro, con, edge, fail: fail ? (more ? `Most likely way it loses: a short night. In the simulated games where he got the fewest minutes it hits about ${pct(scenAdj(p, side, fail.over))}.` : `Most likely way it loses: a big-minutes night. In the simulated games where he played the most it hits about ${pct(scenAdj(p, side, fail.under))}.`) : null};
+}
+const hcVerdict = p => { const t = p.best ? hcTake(p, p.best) : null; return t ? t.v : null; };
+function scenHTML(p, side){
+  const sc = p.scen; if (!sc) return "";
+  const more = side === "More", k = more ? "over" : "under", row = (lab, x) => x ? `<tr><td>${lab}</td><td>~${x.min} min</td><td><b>${pct(scenAdj(p, side, x[k]))}</b></td>${more ? `<td>${pct(x.smash)}</td>` : ""}</tr>` : "";
+  return `<h4>Game scenarios <small class="note">(3,000 simulated games)</small></h4>
+    <p class="note">Floor ${sc.floor} · median ${sc.med} · expected ${p.opp2?.mean ?? "—"} · ceiling ${sc.ceil}. Line ${p.line}${more ? `; a big night (${Math.ceil(sc.smashAt)}+) happens ${pct(sc.pSmash)} of the time` : ""}.</p>
+    <table class="scen"><tr><th>Scenario</th><th>Minutes</th><th>${side} hits</th>${more ? `<th>Big night</th>` : ""}</tr>
+    ${row("Blowout / foul trouble (fewest 20%)", sc.low)}${row("Normal game", sc.mid)}${row("Close game / heavy minutes (most 20%)", sc.high)}</table>
+    <p class="note">The simulation alone says ${pct(more ? sc.simOver : sc.simUnder)}; the final chance also weighs his history, sportsbooks and the tested signals, and the scenario chances are shifted the same way so they line up with it. Big-night odds are the raw simulation.</p>`;
+}
+function takeHTML(p, side){
+  const t = hcTake(p, side); if (!t) return "";
+  const li = (a, c) => a.slice(0, 5).map(x => `<div class="${c}">${esc(x)}</div>`).join("");
+  return `<div class="hctake"><div class="callh"><span class="call ${t.v === "Play" ? "bet" : t.v === "Lean" ? "lean" : "pass"}">${t.v.toUpperCase()}</span><b>Handicapper's take</b></div>
+    <p class="body"><b>Thesis:</b> ${esc(t.thesis)} ${esc(t.adj)}</p>
+    ${t.pro.length ? `<h4>Supports it</h4>${li(t.pro, "why")}` : ""}
+    ${t.con.length ? `<h4>Challenges it</h4>${li(t.con, "risk")}` : `<p class="note">I looked for reasons against it and found none in the data.</p>`}
+    ${t.fail ? `<p class="note">${esc(t.fail)}</p>` : ""}${t.rec ? `<p class="note">${esc(t.rec)}</p>` : ""}
+    <p class="note"><b>Verdict:</b> ${t.v === "Play" ? "the edge is real and survives the challenge" : t.v === "Lean" ? "some edge, but not clean enough to lean on hard" : "not enough edge after the challenge, or a red flag"}.</p></div>`;
 }
 function evidenceHTML(p, side){
   const ev = p.ev && p.best === side ? p.ev : (p.pMore != null ? evidence(p, side) : null);
@@ -2658,6 +2712,7 @@ const BMODES = {
   "": {lab: "All picks", txt: "highest chance first", ok: () => true, key: p => p.liveStale ? -1 : probOf(p) ?? -1},
   god: {lab: "👑 Top", txt: "Top picks only, best first", ok: isGod, key: valueOf},
   bet: {lab: "✅ I'd bet", txt: "picks I'd bet, most likely to hit first", ok: p => p.verdict && ["bet", "lean"].includes(callOf(p).c) && callOf(p).lab !== "SAFE LEG", key: p => probOf(p) ?? -1},
+  hc: {lab: "🧠 Handicapper", txt: "picks the handicapper would play (edge over break-even, payout included), best value first", ok: p => !p.live && hcVerdict(p) === "Play", key: valueOf},
   value: {lab: "💎 Value", txt: "likely AND pays well, best value first", ok: isValuePick, key: valueOf},
   less: {lab: "⬇️ Unders", txt: "standard Less picks, most likely first", ok: p => p.type === "standard" && p.best === "Less" && !p.live, key: p => probOf(p) ?? -1},
   more: {lab: "⬆️ Overs", txt: "More picks, most likely first", ok: p => p.best === "More" && !p.live, key: p => probOf(p) ?? -1},
@@ -3602,6 +3657,43 @@ function skewAdjust(p){
   p.pMore = sh(p.pMore, -1); if (p.pLess != null) p.pLess = sh(p.pLess, 1);
   p.skew = +d.toFixed(2);
 }
+// ---------- HANDICAPPER SIGNALS: only theories that beat the engine on REAL games, out of sample (fit on one half of
+// the players, tested on the other half, both ways). Effects are in points of hit rate, already shrunk by half.
+// Tested and REJECTED (noise or inconsistent): home/away, back-to-back, line vs season average, big hot streaks,
+// cold streaks (NBA), everything in the NHL. Nov 29 replay: NBA log loss 0.5755→0.5719 and 0.6069→0.6025; CBB
+// 0.5860→0.5783 and 0.6262→0.6176.
+const HC_RULES = {
+  nba: [
+    {k: "usgUp", eff: 4.3, ok: s => s.usage >= 1.05 && s.usage < 1.2, t: s => `Shooting more lately (${s.f3.toFixed(1)} shots a game over his last 3 vs ${s.f15.toFixed(1)} over 15). A moderate rise in shots tends to stick, and the averages haven't caught up yet`},
+    {k: "usgSpike", eff: -3.0, ok: s => s.usage >= 1.2, t: s => `Big jump in shots lately (${s.f15.toFixed(1)} → ${s.f3.toFixed(1)} a game). Spikes that big usually fade back`},
+    {k: "mildHot", eff: 1.9, ok: s => s.hot >= 0.4 && s.hot < 1, t: s => `In good form (last 3 average ${s.l3.toFixed(1)} vs ${s.m20.toFixed(1)} over 20). Mild form like this tends to carry a little`}],
+  cbb: [
+    {k: "usgUp", eff: 2.2, ok: s => s.usage >= 1.05 && s.usage < 1.2, t: s => `Shooting more lately (${s.f15.toFixed(1)} → ${s.f3.toFixed(1)} shots a game)`},
+    {k: "usgSpike", eff: 4.55, ok: s => s.usage >= 1.2, t: s => `Much bigger shooting role lately (${s.f15.toFixed(1)} → ${s.f3.toFixed(1)} shots a game). In college, role jumps like this usually stick`},
+    {k: "usgDown", eff: -4.85, ok: s => s.usage < 0.8, t: s => `Shooting a lot less lately (${s.f15.toFixed(1)} → ${s.f3.toFixed(1)} shots a game). Shrinking roles keep shrinking more often than not`},
+    {k: "mildHot", eff: 3.85, ok: s => s.hot >= 0.4 && s.hot < 1, t: s => `In good form (last 3 average ${s.l3.toFixed(1)} vs ${s.m20.toFixed(1)} over 20)`},
+    {k: "minDown", eff: -2.3, ok: s => s.minTrend != null && s.minTrend < 0.85, t: s => `Minutes slipping (${s.min15.toFixed(0)} → ${s.min3.toFixed(0)} a game)`}],
+};
+function hcSignals(p){
+  const R = HC_RULES[p.sport], C = OPP_SPORTS[p.sport]; if (!R || !C || p.live || p.lineOnly) return;
+  const f = statFn(p.sport, p.stat); if (!f) return;
+  const t0 = p.start ? Date.parse(p.start) : Date.now();
+  const prior = ((HIST[p.sport] || {})[p.player] || []).filter(g => f(g) != null && g[C.key] != null && g[C.key] >= 3 && (!g.date || Date.parse(g.date) < t0));
+  if (prior.length < 10) return;
+  const avgK = (a, k) => { const x = a.map(g => typeof k === "function" ? k(g) : g[k]).filter(v => v != null); return x.length ? x.reduce((s, v) => s + v, 0) / x.length : null; };
+  const v20 = prior.slice(0, 20).map(f), m20 = v20.reduce((a, b) => a + b, 0) / v20.length;
+  const sd20 = Math.max(0.5, Math.sqrt(v20.reduce((a, v) => a + (v - m20) ** 2, 0) / v20.length)), l3 = avgK(prior.slice(0, 3), f);
+  const min3 = avgK(prior.slice(0, 3), C.key), min15 = avgK(prior.slice(0, 15), C.key), f3 = avgK(prior.slice(0, 3), "FGA"), f15 = avgK(prior.slice(0, 15), "FGA");
+  const sg = {l3, m20, hot: (l3 - m20) / sd20, min3, min15, minTrend: min3 && min15 ? min3 / min15 : null, f3, f15, usage: f3 && f15 ? f3 / f15 : null};
+  const hits = R.filter(r => (r.k.startsWith("usg") ? sg.usage != null : true) && r.ok(sg));
+  if (!hits.length) return;
+  const dz = hits.reduce((a, r) => a + r.eff, 0) * 2.5 / 100;
+  const b0 = {More: p.pMore, Less: p.pLess};
+  const sh = (q, d) => q == null ? q : clip(phi(phiInv(q) + d), 0.03, 0.9);
+  p.pMore = sh(p.pMore, dz); if (p.pLess != null) p.pLess = sh(p.pLess, -dz);
+  const shift = {More: b0.More == null ? 0 : p.pMore - b0.More, Less: b0.Less == null ? 0 : p.pLess - b0.Less};
+  p.hc = {shift, dz: +dz.toFixed(3), sigs: hits.map(r => ({k: r.k, eff: r.eff, t: r.t(sg)}))};
+}
 function profilePick(p){
   const s = seriesFor(p).slice(0, 20), v = s.map(x => x.v);
   if (v.length < 6) return;
@@ -4025,16 +4117,24 @@ async function oppModel(picks, sport){
     const phi = clip(avg(res) ?? 1.5, 1, 6);
     // ---- 4) simulate the game 3,000 times: minutes (with the odd early exit), then the stat
     const tM = Math.floor(p.line) + 0.5, tL = Math.ceil(p.line) - 0.5, N = 3000, out = new Float64Array(N);
-    let over = 0, under = 0, sum = 0;
+    let over = 0, under = 0, sum = 0; const mArr = new Float64Array(N);
     for (let s = 0; s < N; s++) {
       let m = clip(mProj + sdM * gauss(), 0, C.full);
       if (rnd() < 0.04) m *= 0.25 + 0.5 * rnd();   // injury, foul trouble, ejection
+      mArr[s] = m;
       const mu = rate * m, a = phi > 1.01 ? mu / (phi - 1) : 0;
       const lam = a > 25 ? Math.max(0, mu + Math.sqrt(mu * (phi - 1)) * gauss()) : a > 0.05 ? gamma(a) * (phi - 1) : mu;   // big means: normal shortcut
       const v = pois(lam);
       out[s] = v; sum += v; if (v > tM) over++; else if (v < tL) under++;
     }
     const sorted = Array.from(out).sort((a, b) => a - b), q = x => sorted[Math.floor(x * (N - 1))];
+    { // SCENARIOS: the same 3,000 games split by how many minutes he got (blowout / foul trouble vs a close game)
+      const ms = Array.from(mArr).sort((a, b) => a - b), lo = ms[Math.floor(0.2 * (N - 1))], hi = ms[Math.floor(0.8 * (N - 1))];
+      const smashAt = Math.ceil(Math.max(p.line + 1, 1.25 * p.line)) - 0.5;
+      const part = sel => { let n = 0, o = 0, u = 0, sm = 0, mm = 0; for (let s = 0; s < N; s++) if (sel(mArr[s])) { n++; mm += mArr[s]; if (out[s] > tM) o++; else if (out[s] < tL) u++; if (out[s] > smashAt) sm++; } return n ? {n, min: +(mm / n).toFixed(0), over: +(o / n).toFixed(3), under: +(u / n).toFixed(3), smash: +(sm / n).toFixed(3)} : null; };
+      p.scen = {floor: q(0.1), med: q(0.5), ceil: q(0.9), smashAt, pSmash: +(Array.from(out).filter(v => v > smashAt).length / N).toFixed(3),
+        low: part(m => m <= lo), mid: part(m => m > lo && m < hi), high: part(m => m >= hi), simOver: +(over / N).toFixed(3), simUnder: +(under / N).toFixed(3)};
+    }
     const oMore = over / N, oLess = under / N, mean = sum / N;
     // ---- 5) explain it, and flag the traps raw averages hide
     const l5 = avg(vals.slice(0, 5)), expL5 = rate * m5;
