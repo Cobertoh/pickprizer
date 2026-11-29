@@ -1651,7 +1651,7 @@ function finalize(picks){
     const done = p.liveCur != null && p.liveCur > p.line;   // live and already past the line
     p.pMore = bm == null ? null : done ? 0.99 : clip(learnAdj(p.sport, bm + crowd + tr), 0.03, 0.9);   // never claim more than 90%: injuries, blowouts and foul trouble exist
     p.pLess = p.type !== "standard" || bl == null ? null : done ? 0.01 : clip(learnAdj(p.sport, bl - crowd), 0.03, 0.9);
-    if (!p.live && p.pMore != null && p.pMore < 0.99) { realityCheck(p); liftStrong(p, bm, bl, crowd, tr); swingyShrink(p); skewAdjust(p); hcSignals(p); segAdjust(p); anchorToMarket(p, stdOf[p.player + "|" + p.stat]);
+    if (!p.live && p.pMore != null && p.pMore < 0.99) { realityCheck(p); liftStrong(p, bm, bl, crowd, tr); swingyShrink(p); skewAdjust(p); hcSignals(p); segAdjust(p); anchorToMarket(p, stdOf[p.player + "|" + p.stat]); respectLine(p);
       // history-only sports (no opportunity engine) ran ~3 points hot at 60-70% in testing: when the cautious
       // second opinion is lower, lean 40% toward it
       if (p.second === "long") { const lean = (v, o, h) => v == null || o == null || h == null || Math.min(o, h) >= v ? v : v - 0.4 * (v - Math.min(o, h));
@@ -2412,6 +2412,7 @@ function hcTake(p, side){
   if (sc) { const bad = more ? sc.low : sc.high; if (bad) con.push(more ? `If the minutes dry up (blowout, fouls: ~${bad.min} min), More drops to about ${pct(scenAdj(p, side, bad.over))}` : `If he gets heavy minutes (close game: ~${bad.min} min), Less drops to about ${pct(scenAdj(p, side, bad.under))}`); }
   if (more && p.pBlow != null && p.pBlow >= 0.25) con.push(`Blowout chance ${Math.round(p.pBlow * 100)}% (ESPN spread): starters sit late in those`);
   for (const r of p.opp2?.risks || []) if (!(hasHot && /^Running hot/.test(r.t))) con.push(r.t);   // measured: mild form carries, so don't argue both ways
+  if (p.lineResp && p.best === side) con.push(`The line sits ${Math.abs(p.lineGap).toFixed(1)} spreads ${p.lineGap > 0 ? "above" : "below"} his recent average. PrizePicks usually has a reason, so I only trusted part of that gap (${Math.round(p.lineResp * 100)} points)`);
   const red = p.best === side ? godBlock(p) : null;
   if (red && red !== "not rated") con.unshift("Red flag: " + red);
   let v = edge >= 0.06 ? "Play" : edge >= 0.03 ? "Lean" : "Pass";
@@ -2518,6 +2519,8 @@ function godBlock(p){   // a RED FLAG that keeps a pick out of Top picks and lin
   if (p.verdict?.c === "r") return "flagged as risky";
   if ((p.ctxNotes || []).some(n => (n.dir === 1 || n.dir === -1) && (n.dir > 0) !== (side === "More") && (n.size || 0) >= 0.06)) return "a teammate change points the other way";
   if (p.sanity) return p.sanity;
+  if (side === "Less" && umOut(p) >= 25 && (p.lineGap ?? 0) > 0) return `teammates who play ${umOut(p)} min a game are out and I can't measure that yet, while PrizePicks already raised his line`;
+  if (Math.abs(p.lineGap ?? 0) >= 0.6 && (p.lineGap > 0) === (side === "Less")) return `PrizePicks set this line ${p.lineGap > 0 ? "well above" : "well below"} his recent numbers (${p.prof.mean} avg), which usually means they know about a role change`;
   if (side === "More") { const mv = minutesRisk(p); if (mv) return mv; }
   { const m = side === "More" ? p.mMore : p.mLess; if (m != null && m < 0.47) return `sportsbooks lean the other way (${pct(m)} for this side)`; }
   if (p.h2risk && (side === "More") === (p.h2riskDir < 0)) return p.h2risk;
@@ -2562,7 +2565,15 @@ const TOP_N = 8, TOPSETS = new WeakMap();
 function topSet(sport){
   const arr = (DATA[sport] || CLASSIFY_PICKS[sport])?.picks; if (!arr) return new Set();
   let t = TOPSETS.get(arr); if (t) return t;
-  t = new Set(arr.filter(godEligible).sort((a, b) => trustV(b) - trustV(a)).slice(0, TOP_N)); TOPSETS.set(arr, t); return t;
+  // one pick per player and at most two per game: Nov 28 had Ty Jerome 4× and three legs from one game, which is
+  // really one or two bets dressed up as eight (the same player's stats, or one game going long, move together)
+  t = new Set(); const seenP = new Set(), perG = {};
+  for (const p of arr.filter(godEligible).sort((a, b) => trustV(b) - trustV(a))) {
+    if (t.size >= TOP_N) break; const g = gameOf(p);
+    if (seenP.has(p.player) || (perG[g] || 0) >= 2) continue;
+    t.add(p); seenP.add(p.player); perG[g] = (perG[g] || 0) + 1;
+  }
+  TOPSETS.set(arr, t); return t;
 }
 const isGod = p => !p.live && topSet(p.sport).has(p);
 const isSafeLeg = p => passesChecks(p) && !isGod(p) && probOf(p) >= 0.72;
@@ -3693,6 +3704,20 @@ function hcSignals(p){
   p.pMore = sh(p.pMore, dz); if (p.pLess != null) p.pLess = sh(p.pLess, -dz);
   const shift = {More: b0.More == null ? 0 : p.pMore - b0.More, Less: b0.Less == null ? 0 : p.pLess - b0.Less};
   p.hc = {shift, dz: +dz.toFixed(3), sigs: hits.map(r => ({k: r.k, eff: r.eff, t: r.t(sg)}))};
+}
+// ---------- RESPECT THE LINE: when PrizePicks sets a standard line well away from a player's recent numbers, it
+// usually knows why (teammates out, a bigger role, a minutes limit). Nov 28, real lines, 285 graded NBA unders:
+// unders on lines 0.3+ spreads ABOVE his recent average were rated 56% and hit 50%; unders near his average were
+// rated 53% and hit 64%. So the "edge" from a line far above his average is mostly an illusion: keep only part of
+// it (more the bigger the gap). Mirrors for overs on lines set well below his average. One night of real lines so
+// far: re-measure as daily snapshots build up.
+const umOut = p => (p.ctxNotes || []).reduce((a, n) => { const t = n.t || n, m = /\((\d+) min a game\) is out and there are too few games/.exec(t); return a + (m ? +m[1] : 0); }, 0);
+function respectLine(p){
+  if (p.live || p.type !== "standard" || !p.prof || !(p.prof.sd > 0) || p.prof.n < 8) return;
+  const gap = (p.line - p.prof.mean) / p.prof.sd; p.lineGap = +gap.toFixed(2);
+  const keep = g => g < 0.3 ? 1 : clip(1 - (g - 0.3) * 1.25, 0.35, 1);   // 0.3 spreads: keep all, 0.5: 75%, 0.82+: 35%
+  if (gap > 0 && p.pLess != null && p.pLess > 0.5) { const k = keep(gap); if (k < 1) { const v = 0.5 + k * (p.pLess - 0.5); p.lineResp = +(v - p.pLess).toFixed(3); p.pMore = clip(p.pMore + (p.pLess - v), 0.03, 0.9); p.pLess = v; } }
+  else if (gap < 0 && p.pMore > 0.5) { const k = keep(-gap); if (k < 1) { const v = 0.5 + k * (p.pMore - 0.5); p.lineResp = +(v - p.pMore).toFixed(3); if (p.pLess != null) p.pLess = clip(p.pLess + (p.pMore - v), 0.03, 0.9); p.pMore = v; } }
 }
 function profilePick(p){
   const s = seriesFor(p).slice(0, 20), v = s.map(x => x.v);
