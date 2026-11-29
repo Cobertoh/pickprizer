@@ -2269,7 +2269,7 @@ const STYLES = {
 document.addEventListener("click", e => { const b = e.target.closest("[data-undn]"); if (b) { store.set("unders_n", +b.dataset.undn); renderStyle(); } });
 function styleLegs(){
   // eligible = the number can be trusted: no red flag at all (the only thing allowed "against" it is being under 70%)
-  return buildLegs().filter(l => l.side === l.pk.best && !l.pk.live && l.p >= 0.55 && godBlock(l.pk) === null);
+  return buildLegs().filter(l => l.side === l.pk.best && !l.pk.live && l.p >= 0.55 && godBlock(l.pk) === null && bookOK(l.pk));   // books loaded → only legs the books back
 }
 function bestForStyle(S, legs, avoid){
   const top = [];
@@ -2450,6 +2450,8 @@ function hcTake(p, side){
   if (red && red !== "not rated") con.unshift("Red flag: " + red);
   let v = edge >= 0.06 ? "Play" : edge >= 0.03 ? "Lean" : "Pass";
   if (red && red !== "not rated") v = "Pass"; else if (con.length > pro.length + 1) v = v === "Play" ? "Lean" : "Pass";
+  if (booksOn(p.sport) && m == null) { con.unshift("Sportsbooks don't post this stat, so nothing outside my own model backs it up"); if (v === "Play") v = "Lean"; }
+  else if (m != null && m < 0.53 && v === "Play") v = "Lean";
   const thesis = `${side} ${p.line} ${p.stat} hits about ${pct(prob)}. With this pick's payout it needs ${pct(be)} to break even in a 6-pick Power, so the edge is ${edge >= 0 ? "+" : ""}${Math.round(edge * 100)} points.`;
   const adj = Math.abs(shift) >= 0.005 ? `That already includes the tested signals below, which moved it ${shift > 0 ? "up" : "down"} about ${Math.max(1, Math.round(Math.abs(shift) * 100))} point${Math.round(Math.abs(shift) * 100) > 1 ? "s" : ""}.` : "";
   const k = callOf(p, side), agree = (v === "Pass") === (k.c === "pass");
