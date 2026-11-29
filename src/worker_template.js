@@ -135,7 +135,7 @@ async function track(req, env, ctx) {
   const o = await kvGet(env, "track"); let data = {};
   try { data = o ? JSON.parse(o.text) : {}; } catch (e) { data = {}; }
   if (req.method === "GET") {
-    const out = {}; for (const s in data) out[s] = Object.values(data[s]).map(v => [v[0], v[1]]);
+    const out = {}; for (const s in data) out[s] = Object.values(data[s]).map(v => [v[0], v[1], v[2]]);
     return new Response(JSON.stringify(out), { headers: { "content-type": "application/json", "cache-control": "no-store" } });
   }
   if (req.method !== "POST") return json({ message: "method" }, 405);

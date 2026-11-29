@@ -1674,7 +1674,10 @@ function finalize(picks){
       if (p.trendKnown) { p.popPct = 0.9 + 0.1 * f; tr = 0.02; }   // only PrizePicks' most-picked props have a count at all
       else { p.popPct = f; tr = 0.02 * (2 * f - 1); }
     }
-    const blend = (m, s) => m != null && s != null ? 0.55 * m + 0.45 * s : (m ?? s);
+    // MARKET-FIRST (Nov 29 rebuild): the shared record's newest 1,000 graded picks showed the engine's 55-60% picks
+    // hitting 49%, so where sportsbooks price the pick, the de-vigged book number is the base and the model only
+    // gets a small say (it's clamped to within a few points of the books after every adjustment below)
+    const blend = (m, s) => m != null && s != null ? 0.8 * m + 0.2 * s : (m ?? s);
     const bm = blend(p.mMore, p.sMore), bl = blend(p.mLess, p.sLess);
     const done = p.liveCur != null && p.liveCur > p.line;   // live and already past the line
     p.pMore = bm == null ? null : done ? 0.99 : clip(learnAdj(p.sport, bm + crowd + tr), 0.03, 0.9);   // never claim more than 90%: injuries, blowouts and foul trouble exist
@@ -1683,7 +1686,9 @@ function finalize(picks){
       // history-only sports (no opportunity engine) ran ~3 points hot at 60-70% in testing: when the cautious
       // second opinion is lower, lean 40% toward it
       if (p.second === "long") { const lean = (v, o, h) => v == null || o == null || h == null || Math.min(o, h) >= v ? v : v - 0.4 * (v - Math.min(o, h));
-        p.pMore = lean(p.pMore, p.oMore, p.hMore); p.pLess = lean(p.pLess, p.oLess, p.hLess); } }
+        p.pMore = lean(p.pMore, p.oMore, p.hMore); p.pLess = lean(p.pLess, p.oLess, p.hLess); }
+      if (p.mMore != null) { const w = Math.abs((p.bookLine ?? p.line) - p.line) > 1 ? 0.06 : 0.04, cl = (v, m) => v == null || m == null ? v : clip(v, m - w, m + w);
+        p.pMore = cl(p.pMore, p.mMore); if (p.pLess != null) p.pLess = cl(p.pLess, p.mLess); p.bookAnchored = w; } }
     let conf = p.mMore != null && p.games >= 15 ? "High" : (p.games >= 8 || p.mMore != null) ? "Med" : "Low";
     if (p.inj && /question|day|doubt/i.test(p.inj.status)) conf = "Low";
     p.conf = p.pMore == null ? "" : conf;
@@ -2585,7 +2590,10 @@ const BREAKEVEN_V = 0.577;
 const bothSay = p => { const o = p.best === "More" ? p.oMore : p.oLess, h = p.best === "More" ? p.hMore : p.hLess;
   return o != null && h != null ? Math.min(o, h) : null; };
 const trustV = p => { const b = bothSay(p); return (b ?? probOf(p) ?? 0) * legFactor(p); };
-const godEligible = p => passesChecks(p) && !p.live && legFactor(p) >= 0.7 && probOf(p) >= 0.56 &&
+// with sportsbook lines loaded for this board, a pick the books don't price (or price against) can't be a Top pick
+const booksOn = sp => { const a = DATA[sp]?.picks; return !!a && a.some(q => q.mMore != null); };
+const bookOK = p => { if (!booksOn(p.sport)) return true; const m = p.best === "Less" ? p.mLess : p.mMore; return m != null && m >= 0.55; };
+const godEligible = p => passesChecks(p) && !p.live && legFactor(p) >= 0.7 && probOf(p) >= 0.56 && bookOK(p) &&
   (bothSay(p) != null ? bothSay(p) >= 0.58 && trustV(p) >= 0.58 : probOf(p) >= 0.58 && valueOf(p) >= 0.6);
 // Only the best TOP_N per board make it: in testing, ~150 picks/day clear the bar, but the best 8 by the cautious
 // value truly hit ~61% (break-even is 57.7%), while the borderline ones barely beat a coin flip.
@@ -3942,9 +3950,11 @@ const LBINS = [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.91];
 function learnTable(sport){
   const rows = [];
   for (const r of trackLoad(sport)) if (r[6] != null && r[7] != null) rows.push([r[7], r[6]]);
-  for (const e of (SHARED_TRACK && SHARED_TRACK[sport]) || []) rows.push(e);
+  // recency-weighted (half-life 7 days): the all-time table hid that the newest picks were missing more
+  const today = Math.floor(Date.now() / 864e5);
+  for (const e of (SHARED_TRACK && SHARED_TRACK[sport]) || []) rows.push([e[0], e[1], e[2] != null ? Math.pow(0.5, Math.max(0, today - e[2]) / 7) : 0.4]);
   const bins = LBINS.slice(0, -1).map((a, i) => ({a, b: LBINS[i + 1], n: 0, pred: 0, hit: 0}));
-  for (const [pr, h] of rows) { const b = bins.find(x => pr >= x.a && pr < x.b); if (b) { b.n++; b.pred += pr; b.hit += h; } }
+  for (const [pr, h, w0] of rows) { const w = w0 ?? 1, b = bins.find(x => pr >= x.a && pr < x.b); if (b) { b.n += w; b.pred += w * pr; b.hit += w * h; } }
   for (const b of bins) if (b.n) { b.pred /= b.n; b.hit /= b.n; }
   return bins;
 }
@@ -4919,6 +4929,9 @@ async function checkMine(){
   const names = L.map(l => l.pk.player);
   const dup = names.filter((x, i) => names.indexOf(x) !== i);
   if (dup.length) warn.push(`${esc([...new Set(dup)].join(", "))} is in your lineup more than once. Those legs rise and fall together: one quiet night from him and they can all miss at once. Better to spread across players.`);
+  { const g = {}; for (const l of L) g[gameOf(l.pk)] = (g[gameOf(l.pk)] || 0) + 1; const mx = Math.max(...Object.values(g));
+    if (mx >= 3) warn.push(`${mx} of your picks are from the same game. If that game goes sideways (a blowout, a slow pace) they tend to miss together.`); }
+  { const dm = L.filter(l => l.pk.type === "demon").length; if (dm >= 2) warn.push(`${dm} demons. Each one is a long shot by design; stacking them is the fastest way to a losing slip, even when each looks okay alone.`); }
   if (new Set(L.map(l => l.pk.sport + l.pk.team)).size < 2) warn.push("Every pick is from the same team. PrizePicks requires at least 2 different teams.");
   const unr = L.filter(l => l.unrated);
   if (unr.length) warn.push(`${unr.map(l => esc(l.pk.player)).join(", ")} ${unr.length > 1 ? "aren't" : "isn't"} rated (no stats loaded), so I counted ${unr.length > 1 ? "them" : "it"} as a 50/50 coin flip.`);
