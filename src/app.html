@@ -263,6 +263,7 @@ select,input[type=text],input[type=number],textarea{background:rgba(26,16,21,.55
 .callrow{font-size:13px;color:#ded2d7;margin:4px 0 2px;line-height:1.35}
 .callbox{border-radius:14px;padding:12px;margin:6px 0 10px;border:1px solid var(--line)}.callbox.bet{border-color:rgba(34,197,94,.55);background:rgba(34,197,94,.08)}.callbox.lean{border-color:rgba(250,204,21,.45);background:rgba(250,204,21,.06)}.callbox.pass{border-color:rgba(248,113,113,.45);background:rgba(248,113,113,.06)}
 .hctake{border:1px solid var(--line);border-radius:14px;padding:12px;margin:6px 0 10px;background:rgba(255,255,255,.02)}.hctake .callh{display:flex;gap:8px;align-items:center}.scen{width:100%;border-collapse:collapse;font-size:13px;margin:4px 0}.scen td,.scen th{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left}
+.cls.god.thin{background:rgba(160,160,170,.18);color:var(--mid)}
 .callh{display:flex;align-items:center;gap:6px;margin-bottom:6px}.callh .call{font-size:14px;padding:4px 10px}.callh b{font-size:20px}.callt{font-size:14.5px;line-height:1.4}
 .grd{display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:22px;padding:0 5px;border-radius:7px;font-weight:900;font-size:13px;margin-right:6px;vertical-align:1px;background:#3a2a31;color:#ded2d7}
 .grd.ap{background:linear-gradient(135deg,#fbbf24,#f59e0b);color:#1c1300;box-shadow:0 0 12px rgba(251,191,36,.45)}.grd.a{background:rgba(52,211,153,.2);color:#6ee7b7}.grd.b{background:rgba(249,168,199,.18);color:#fbc4d8}.grd.s{background:rgba(170,152,160,.18);color:#efe5e9}.gx{color:#fcd34d!important}.grd.c{background:rgba(250,204,21,.14);color:#fde68a}.grd.d{background:rgba(248,113,113,.16);color:#fca5a5}
@@ -2515,7 +2516,7 @@ function card(p, i){
   if (ed != null) chips.unshift(`<span class="chip ${ed >= 0.04 ? "up" : ed <= -0.04 ? "dn" : ""}">Needs ${pct(breakeven(p))} · ${ed >= 0 ? "+" : ""}${Math.round(ed * 100)} edge</span>`);
   if (p.buzz) chips.push(`<span class="chip ${p.buzzSent > 0.2 ? "up" : p.buzzSent < -0.2 ? "dn" : ""}">Reddit ${p.buzz}${p.buzzSent > 0.2 ? " ▲" : p.buzzSent < -0.2 ? " ▼" : ""}</span>`);
   return `<div class="pick" data-pk="${esc(p.sport + "|" + p.id)}"><div class="rank">${i}</div><div class="info">
-    <div class="name">${gradeBadge(p)}${isGod(p) ? `<span class="cls god">👑 Top pick</span>` : isSafeLeg(p) ? `<span class="cls safe">Safe leg</span>` : ""}<span class="tag ${p.type}">${p.type.toUpperCase()}</span>${p.live ? `<span class="cls live">LIVE</span>` : ""}${p.cls && !isGod(p) && p.cls !== "top" ? `<span class="cls ${p.cls}">${CLS_LAB[p.cls]}</span>` : ""}${esc(p.player)} <small>${vsText(p)}</small></div>
+    <div class="name">${gradeBadge(p)}${isGod(p) ? (p.topFill ? `<span class="cls god thin">Best available</span>` : `<span class="cls god">👑 Top pick</span>`) : isSafeLeg(p) ? `<span class="cls safe">Safe leg</span>` : ""}<span class="tag ${p.type}">${p.type.toUpperCase()}</span>${p.live ? `<span class="cls live">LIVE</span>` : ""}${p.cls && !isGod(p) && p.cls !== "top" ? `<span class="cls ${p.cls}">${CLS_LAB[p.cls]}</span>` : ""}${esc(p.player)} <small>${vsText(p)}</small></div>
     <div><b>${side}</b> than <b>${p.line}</b> ${esc(p.stat)}</div>
     ${p.verdict ? (() => { const k = callOf(p); return `<div class="callrow"><span class="call ${k.c}">${k.lab}</span><span>${esc(k.txt)}</span></div>`; })() : ""}
     <div class="chips">${chips.join("")}</div>
@@ -2599,7 +2600,7 @@ const godEligible = p => passesChecks(p) && !p.live && legFactor(p) >= 0.7 && pr
   (bothSay(p) != null ? bothSay(p) >= 0.58 && trustV(p) >= 0.58 : probOf(p) >= 0.58 && valueOf(p) >= 0.6);
 // Only the best TOP_N per board make it: in testing, ~150 picks/day clear the bar, but the best 8 by the cautious
 // value truly hit ~61% (break-even is 57.7%), while the borderline ones barely beat a coin flip.
-const TOP_N = 8, TOPSETS = new WeakMap();
+const TOP_N = 8, TOP_MIN = 3, TOPSETS = new WeakMap();
 function topSet(sport){
   const arr = (DATA[sport] || CLASSIFY_PICKS[sport])?.picks; if (!arr) return new Set();
   let t = TOPSETS.get(arr); if (t) return t;
@@ -2609,7 +2610,15 @@ function topSet(sport){
   for (const p of arr.filter(godEligible).sort((a, b) => trustV(b) - trustV(a))) {
     if (t.size >= TOP_N) break; const g = gameOf(p);
     if (seenP.has(p.player) || (perG[g] || 0) >= 2) continue;
-    t.add(p); seenP.add(p.player); perG[g] = (perG[g] || 0) + 1;
+    t.add(p); seenP.add(p.player); perG[g] = (perG[g] || 0) + 1; p.topFill = false;
+  }
+  // ALWAYS AT LEAST 3: on quiet nights, fill with the best remaining picks that pass every red-flag check, and say
+  // plainly that they're thin (labels, grade and call all change). Never fills with a flagged or live pick.
+  if (t.size < TOP_MIN) {
+    const cand = arr.filter(p => !p.live && !t.has(p) && passesChecks(p) && probOf(p) != null && probOf(p) >= 0.52 && legFactor(p) >= 0.6 &&
+      (!booksOn(sport) || ((p.best === "Less" ? p.mLess : p.mMore) ?? 0) >= 0.5)).sort((a, b) => trustV(b) - trustV(a));
+    for (const p of cand) { if (t.size >= TOP_MIN) break; const g = gameOf(p);
+      if (seenP.has(p.player) || (perG[g] || 0) >= 2) continue; t.add(p); p.topFill = true; seenP.add(p.player); perG[g] = (perG[g] || 0) + 1; }
   }
   TOPSETS.set(arr, t); return t;
 }
@@ -2618,6 +2627,7 @@ const isSafeLeg = p => passesChecks(p) && !isGod(p) && probOf(p) >= 0.72;
 function gradeOf(p){
   const prob = probOf(p); if (prob == null) return {g: "–", c: "n", t: "Not rated"};
   if (p.live) return {g: "–", c: "n", t: "Live: check this line is still on PrizePicks"};
+  if (isGod(p) && p.topFill) return {g: "B", c: "b", t: "Best available tonight: passes every check, but the edge is thin"};
   if (isGod(p)) return trustV(p) >= 0.63 ? {g: "A+", c: "ap", t: "Top pick: likely AND pays well"} : {g: "A", c: "a", t: "Top pick"};
   if (isSafeLeg(p)) return {g: "A−", c: "s", t: "Safe, but pays little"};
   if (godBlock(p)) return prob >= 0.5 ? {g: "C", c: "c", t: "Has a red flag"} : {g: "D", c: "d", t: "Skip"};
@@ -2671,6 +2681,7 @@ function callOf(p, side){
   }
   const v = valueOf(p);
   if (blk) return {c: "pass", lab: "PASS", txt: `I'd pass: ${BLOCK_TXT[blk] || blk}.${prob >= 0.7 ? ` The ${pct(prob)} looks good on paper, but I don't trust it.` : ""}`};
+  if (isGod(p) && p.topFill) return {c: "lean", lab: "THIN", txt: `Best of a quiet board: about ${inTen(prob)}, no red flags, but not a real edge over the payout. If you play tonight, keep it small or skip. ${why}`.trim()};
   if (isGod(p) && (trustV(p) >= 0.62 || (p.type === "demon" && prob >= 0.6))) return {c: "bet", lab: "BET", txt: `${p.type === "demon" ? "I'd bet it. A demon this likely is rare, and it checks out." : "I'd bet it."} Hits about ${inTen(prob)} and pays enough to come out ahead (a 2-pick only needs 58% per pick). ${why}${wo ? ` Only thing to watch: ${wo}.` : ""}${gob}`.trim()};
   if (isGod(p)) return {c: "lean", lab: "LEAN BET", txt: `I'd play it. About ${inTen(prob)}, and it pays enough to come out ahead over time, just not by much. ${why}${wo ? ` Watch: ${wo}.` : ""}${gob}`.trim()};
   if (isSafeLeg(p)) return {c: "lean", lab: "SAFE LEG", txt: `Very likely to hit (${pct(prob)}), but it pays little: it cuts the payout to ×${legFactor(p).toFixed(2)}. Use it to steady a lineup, not as your main bet.`};
