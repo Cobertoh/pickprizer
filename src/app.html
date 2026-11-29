@@ -1509,30 +1509,37 @@ const REDDIT_SUBS = {nba: ["fantasybball/new.json?limit=100", "nba/search.json?q
   cfb: ["CFB/search.json?q=injury%20OR%20props%20OR%20out&restrict_sr=1&sort=new&t=day&limit=100"],
   tennis: ["tennis/new.json?limit=100"], cbb: ["CollegeBasketball/new.json?limit=100"], nhl: ["fantasyhockey/new.json?limit=100", "hockey/new.json?limit=100"],
   soccer: ["soccer/new.json?limit=100"], golf: ["golf/new.json?limit=100"], mma: ["MMA/new.json?limit=100"], wnba: ["wnba/new.json?limit=100"], mlb: ["fantasybaseball/new.json?limit=100"]};
+// optional outside sources get a hard time limit: a blocked or slow site must never hold up the ratings
+const withDeadline = (pr, ms, fallback) => Promise.race([pr.catch(() => fallback), new Promise(r => setTimeout(() => r(fallback), ms))]);
 async function reddit(sport = "nba"){
-  const cutoff = Date.now() / 1000 - 36 * 3600, texts = [], threads = [];
-  for (const u of ["https://www.reddit.com/r/PrizePicks/new.json?limit=100",
+  const texts = [];
+  await withDeadline(redditInner(sport, texts), 12000, null);   // Reddit is the least important input: 12 s max
+  return texts;
+}
+async function redditInner(sport, texts){
+  const cutoff = Date.now() / 1000 - 36 * 3600, threads = [];
+  const pages = await Promise.all(["https://www.reddit.com/r/PrizePicks/new.json?limit=100",
                    "https://www.reddit.com/r/sportsbook/new.json?limit=100",
-                   ...(REDDIT_SUBS[sport] || []).map(x => "https://www.reddit.com/r/" + x)]) {
+                   ...(REDDIT_SUBS[sport] || []).map(x => "https://www.reddit.com/r/" + x)].map(u => getJSON(u).catch(e => { noteErr("Reddit", e); return null; })));
+  for (const js of pages) {
+    if (!js) continue;
     try {
-      const js = await getJSON(u);
       for (const c of js.data?.children || []) {
         const d = c.data; if (d.created_utc < cutoff) continue;
         texts.push(`${d.title}\n${d.selftext || ""}`);
         if (/nba|nfl|cfb|college|tennis|daily|picks|props|thread|injur|index/i.test(d.title) && d.num_comments > 5) threads.push([d.num_comments, d.permalink]);
       }
-    } catch (e) { noteErr("Reddit", e); if (/HTTP (401|403|429)/.test(e.message)) return texts; }
+    } catch (e) { noteErr("Reddit", e); }
   }
   threads.sort((a, b) => b[0] - a[0]);
-  for (const [, link] of threads.slice(0, 8)) {
+  await Promise.all(threads.slice(0, 8).map(async ([, link]) => {
     try {
       const js = await getJSON(`https://www.reddit.com${link}.json?limit=500`);
       const stack = [...(js[1]?.data?.children || [])];
       while (stack.length) { const c = stack.pop(); if (c.kind !== "t1") continue; texts.push(c.data.body || "");
         if (c.data.replies?.data) stack.push(...c.data.replies.data.children); }
     } catch {}
-  }
-  return texts;
+  }));
 }
 function scoreBuzz(picks, texts){
   const blob = texts.map(norm), lastMap = {}, done = {};
