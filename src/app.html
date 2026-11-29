@@ -3567,7 +3567,12 @@ async function liveAdjust(picks, sport, games){
 // LOPSIDED STATS: most player stats have a long upper tail (a few big nights pull the average up), so his typical night
 // sits below his average. The model's spread is symmetric, so it overrated overs and underrated unders near the line
 // (simulated leagues: "50-55%" unders really hit 56%, overs 51%). Shift by how far his median sits below his mean.
-const SKEW_K = 0.5;
+// Strength per sport, set from REAL games (Nov 28 replay on live data: 7,200 NBA and 1,728 NFL predictions made
+// only from earlier games). NFL stats are far more lopsided, and NFL unders also hit more than the stats alone say
+// (a flat lean, UNDER_LEAN); in NBA that lean made things worse, so it's NFL-only.
+// College basketball is the opposite: players improve fast in-season, so no long-run anchor, no skew, a slight over lean.
+const SKEW_K = 0.25, SKEW_BY = {nfl: 0.5, cfb: 0.5, cbb: 0}, UNDER_LEAN = {nfl: 0.1, cbb: -0.1};
+const skewK = sp => SKEW_BY[sp] ?? SKEW_K;
 // BROKEN-DATA SAFETY NET: PrizePicks sets lines close to what a player usually does. When our numbers put him far from
 // the line AND call it near-certain, the likeliest explanation is bad data (a missing stat, the wrong player, a role
 // change we can't see), not a free win. Example caught by this: a kicker "projected 0" against a 10.5 line.
@@ -3582,8 +3587,10 @@ function sanityCheck(p){
   }
 }
 function skewAdjust(p){
-  const f = p.prof; if (!f || !(f.sd > 0) || f.n < 10 || p.live) return;
-  const d = clip((f.mean - f.med) / f.sd, -0.6, 0.6) * SKEW_K * Math.min(1, f.n / 20); if (!d) return;
+  if (p.live) return;
+  const f = p.prof, lean = UNDER_LEAN[p.sport] || 0;
+  let d = f && f.sd > 0 && f.n >= 10 ? clip((f.mean - f.med) / f.sd, -0.6, 0.6) * skewK(p.sport) * Math.min(1, f.n / 20) : 0;
+  d += lean; if (!d) return;
   const sh = (q, sg) => q == null ? q : clip(phi(phiInv(q) + sg * d), 0.01, 0.99);
   p.pMore = sh(p.pMore, -1); if (p.pLess != null) p.pLess = sh(p.pLess, 1);
   p.skew = +d.toFixed(2);
@@ -3944,14 +3951,16 @@ const OPP_SPORTS = {nba: {key: "MIN", full: 48, bench: 22, rateN: 30}, wnba: {ke
 // must say yes" rule that fixed the winner's curse in the NBA simulations.
 // LONG-RUN ANCHOR: lines move with recent form, players drift back toward their long-run level. In real-game replays
 // (only earlier games used) a plain season average predicted as well as or better than the recency-weighted engine;
-// mixing SEASON_W of it in beat both (replays: error 0.5787 -> 0.5742 and 0.5808 -> 0.5804; full simulation neutral).
-let SEASON_W = 0.5;
+// Real-game replays (Nov 28, live data) put the best weight at 0-15% (NBA 0.5849 at 50% -> 0.5810 at 10%); 0 for college basketball.
+let SEASON_W = 0.1;
+const SEASON_BY = {cbb: 0};
+const seasonW = sp => SEASON_BY[sp] ?? SEASON_W;
 function seasonBlend(picks){
   for (const p of picks) {
     if (p.sMore == null || p.live || p.lineOnly) continue;
     const v = seriesFor(p).slice(0, 82).map(x => x.v).filter(x => x != null); if (v.length < 15) continue;
     const m = v.reduce((a, b) => a + b, 0) / v.length, sd = Math.max(0.8, Math.sqrt(v.reduce((a, x) => a + (x - m) ** 2, 0) / v.length));
-    const tM = Math.floor(p.line) + 0.5, tL = Math.ceil(p.line) - 0.5, w = SEASON_W * Math.min(1, v.length / 40);
+    const tM = Math.floor(p.line) + 0.5, tL = Math.ceil(p.line) - 0.5, w = seasonW(p.sport) * Math.min(1, v.length / 40); if (!w) continue;
     const bM = clip(1 - phi((tM - m) / sd), 0.02, 0.98), bL = clip(phi((tL - m) / sd), 0.02, 0.98);
     p.seasonMore = bM; p.sMore = (1 - w) * p.sMore + w * bM; if (p.sLess != null) p.sLess = (1 - w) * p.sLess + w * bL;
   }
@@ -4149,7 +4158,7 @@ function replayTest(sport, picks){
       // simple baselines (what a casual bettor would use), from the same prior games only
       const sv = vals.slice(0, 82), sm = sv.reduce((a, b) => a + b, 0) / sv.length, ssd = Math.max(0.8, Math.sqrt(sv.reduce((a, v) => a + (v - sm) ** 2, 0) / sv.length));
       const v20 = vals.slice(0, 20), m20 = v20.reduce((a, b) => a + b, 0) / v20.length, sd20 = Math.max(0.5, Math.sqrt(v20.reduce((a, v) => a + (v - m20) ** 2, 0) / v20.length));
-      const med20 = quant([...v20].sort((a, b) => a - b), 0.5), skew = clip((m20 - med20) / sd20, -0.6, 0.6) * SKEW_K;
+      const med20 = quant([...v20].sort((a, b) => a - b), 0.5), skew = clip((m20 - med20) / sd20, -0.6, 0.6) * skewK(sport) + (UNDER_LEAN[sport] || 0);
       for (const [type, off] of [["standard", 0], ["goblin", -0.9], ["demon", 0.6]]) {
         const line = Math.max(0.5, Math.floor(avg10 + off * sd10) + 0.5), t = line;
         const pH = histProb(vals, t), pO = clip(1 - phi((t - d.mean) / Math.max(0.5, d.sd)), 0.01, 0.99);
@@ -4168,7 +4177,7 @@ function replayTest(sport, picks){
     return {a, b, n: xs.length, pred: xs.length ? xs.reduce((s, x) => s + x.p, 0) / xs.length : null, act: xs.length ? xs.reduce((s, x) => s + x.h, 0) / xs.length : null};
   });
   // full engine = best mix + the lopsided-stats (skew) correction; compare against the simple baselines
-  const qE = r => clip(phi(phiInv((1 - SEASON_W) * q(r) + SEASON_W * r.bS) - r.skew), 0.02, 0.98);   // as the app runs it: mix + long-run anchor + skew
+  const SW = seasonW(sport), qE = r => clip(phi(phiInv((1 - SW) * q(r) + SW * r.bS) - r.skew), 0.02, 0.98);   // as the app runs it: mix + long-run anchor + skew
   const metric = fq => { let ll = 0, br = 0; for (const r of recs) { const x = clip(fq(r), 0.02, 0.98); ll -= r.hit ? Math.log(x) : Math.log(1 - x); br += (x - r.hit) ** 2; } return {ll: ll / recs.length, br: br / recs.length}; };
   const cmp = {engine: metric(qE), mixNoSkew: metric(q), seasonAvg: metric(r => r.bS), last10: metric(r => r.bL), coin: metric(() => 0.5)};
   const calBy = sel => [[0.5, 0.55], [0.55, 0.6], [0.6, 0.65], [0.65, 0.7], [0.7, 0.99]].map(([a, b]) => {
